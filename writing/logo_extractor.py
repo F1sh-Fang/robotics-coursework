@@ -9,6 +9,7 @@
 """
 from pathlib import Path
 import json
+import hashlib
 import cv2
 import numpy as np
 from PIL import Image
@@ -19,7 +20,14 @@ HERE = Path(__file__).resolve().parent.parent
 LOGO_DIR = HERE / 'logo'
 EXTRACTED_DIR = LOGO_DIR / 'extracted'
 STROKES_JSON = LOGO_DIR / 'hit_strokes.json'
-STROKES_VERSION = 15  # 改动笔画定义后递增，旧缓存会自动重建
+STROKES_VERSION = 17  # 改动笔画定义后递增，旧缓存会自动重建
+
+
+def strokes_source_fingerprint():
+    """记录生成代码及校徽内容，调压力系数后自动淘汰旧缓存。"""
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update((LOGO_DIR / 'logo.png').read_bytes())
+    return digest.hexdigest()
 
 
 def extract_characters(logo_path=LOGO_DIR/'logo.png', out_dir=EXTRACTED_DIR):
@@ -210,7 +218,7 @@ STROKE_DEFS = {
                             (141, 184), (112, 222), (76, 253), (28, 268)]]),
         ('右合人字捺', '捺', [[(186, 111), (204, 120), (219, 140), (233, 162),
                             (243, 176), (254, 180), (268, 178), (282, 175)]]),
-        ('右合中横', '横', [[(150, 181), (145, 180)], [(145, 180), (168, 186), (185, 186), (207, 182)]]),
+        ('右合中横', '横', [[(150, 181), (145, 180)], [(145, 180), (168, 186), (185, 186), (207, 182), (214, 181)]]),
         ('下口左竖', '竖', [[(143, 246), (137, 262), (138, 280), (140, 293)]]),
         ('下口横折', '横折', [[(148, 244), (143, 246)], [(143, 246), (155, 241), (172, 237), (190, 236), (204, 234), (212, 233)],
                           [(212, 233), (203, 242)],
@@ -334,7 +342,18 @@ def brush_pressure_profile(name, points, thickness):
             u = (relative[mask] - knots[i]) / (knots[i+1] - knots[i])
             blend = u**3 * (10. - 15. * u + 6. * u**2)
             pressure[mask] = levels[i] + (levels[i+1] - levels[i]) * blend
-    return np.clip(pressure, .04, 1.)
+    if name in ('工字中竖', '工字下横'):
+        # 第二折：接点两侧 9 像素内减浅 30%，到 20 像素平滑恢复。
+        # 两侧使用相同距离窗口，保留原来的回笔路径；第二、三笔之间保持浅接触连写。
+        from_turn = distance[-1] - distance if name == '工字中竖' else distance
+        u = np.clip((from_turn - 9.) / 11., 0., 1.)
+        blend = u**3 * (10. - 15. * u + 6. * u**2)
+        pressure *= .70 + .30 * blend
+    pressure = np.clip(pressure, .04, 1.)
+    if name in ('下口左竖', '下口横折', '下口底横'):
+        # 在原有提按与连口补偿之后整体减浅，所有点均为原下压的 50%。
+        pressure *= .26
+    return pressure
 
 def build_logo_strokes():
     """提取哈工大校徽真实书法笔画数据库，并序列化保存为 JSON。
@@ -375,6 +394,7 @@ def build_logo_strokes():
         }
 
     normalized_library['_version'] = STROKES_VERSION
+    normalized_library['_source_fingerprint'] = strokes_source_fingerprint()
     try:
         STROKES_JSON.write_text(json.dumps(normalized_library, ensure_ascii=False, indent=2), encoding='utf-8')
         print(f'Authentic logo strokes saved to {STROKES_JSON}')
@@ -396,7 +416,8 @@ def get_logo_character_strokes(char):
             - metas: 笔画元信息字典列表 (名称、笔画类型)
     """
     data = json.loads(STROKES_JSON.read_text(encoding='utf-8')) if STROKES_JSON.exists() else {}
-    if data.get('_version') != STROKES_VERSION:  # 无缓存或缓存过期则重建
+    if (data.get('_version') != STROKES_VERSION
+            or data.get('_source_fingerprint') != strokes_source_fingerprint()):  # 代码/压力调整后重建
         data = build_logo_strokes()
     if char not in data:
         raise ValueError(f'Character {char!r} not in logo database; supported: 哈, 工, 大')

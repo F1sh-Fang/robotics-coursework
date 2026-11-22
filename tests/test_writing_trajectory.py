@@ -6,18 +6,41 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
-from writing.generation import export_trajectory
+from writing.generation import create_parser, export_trajectory
 from writing.geometry import ArcCurve, HERE, build_geometry, make_layout
 from writing.kinematics import R_HOLD, forward_tip
+from writing import logo_extractor
 from writing.logo_extractor import brush_pressure_profile, get_logo_character_strokes
 from writing.timing import DT, LocalTimeLaw, MotionLimits, numerical_derivatives, plan_trajectory, required_stretch
 
 
 class LogoGeometryTests(unittest.TestCase):
     """测试第一层无时间几何路径、字框排版与笔画下压深度特性。"""
+
+    def test_stroke_cache_rebuilds_when_source_changes_without_version_bump(self):
+        entry = {'medians': [[[0., 0.], [1., 1.]]], 'thickness': [[.1, .2]], 'stroke_metas': []}
+        for cached_fingerprint in (None, 'old-source', 'current-source'):
+            with self.subTest(cached_fingerprint=cached_fingerprint), tempfile.TemporaryDirectory() as directory:
+                cache = Path(directory) / 'strokes.json'
+                data = {'_version': logo_extractor.STROKES_VERSION, '哈': entry}
+                if cached_fingerprint is not None:
+                    data['_source_fingerprint'] = cached_fingerprint
+                cache.write_text(json.dumps(data), encoding='utf-8')
+                fresh = {'哈': {**entry, 'thickness': [[.05, .10]]}}
+                with patch.object(logo_extractor, 'STROKES_JSON', cache), \
+                     patch.object(logo_extractor, 'strokes_source_fingerprint', return_value='current-source'), \
+                     patch.object(logo_extractor, 'build_logo_strokes', return_value=fresh) as rebuild:
+                    _, pressure, _ = get_logo_character_strokes('哈')
+                    if cached_fingerprint == 'current-source':
+                        rebuild.assert_not_called()
+                        np.testing.assert_allclose(pressure[0], [.1, .2])
+                    else:
+                        rebuild.assert_called_once_with()
+                        np.testing.assert_allclose(pressure[0], [.05, .10])
 
     def test_cli_help(self):
         """测试 CLI 命令行帮助信息是否正常输出，且包含关键参数。"""
@@ -53,22 +76,28 @@ class LogoGeometryTests(unittest.TestCase):
                 self.assertTrue(np.all(points[:, 2] >= 419.0 - 1e-6))
                 self.assertTrue(np.all(points[:, 2] <= 420.0 + 1e-6))
 
-    def test_gong_stays_on_paper_between_strokes(self):
-        """测试“工”字三笔连写特性：三笔之间笔尖始终保持在纸面接触，不抬空。"""
+    def test_gong_keeps_shallow_contact_between_strokes(self):
+        """两折保持接触连写，第二折不抬至空中，兼容重复工字。"""
         for text in ('工', '哈工大', '工工'):
             with self.subTest(text=text):
-                g = build_geometry(text=text)
+                g = build_geometry(text=text, lift=10.)
                 for cell in g['cells']:
                     if cell['character'] != '工':
                         continue
-                    segments = [s for s in g['segments']
-                                if s['character_index'] == cell['character_index']]
-                    if segments[0]['phase'] == 'TRANSFER':
-                        segments = segments[1:]
-                    self.assertEqual(segments[0]['phase'], 'DESCEND')
-                    self.assertEqual(segments[-1]['phase'], 'LIFT')
-                    self.assertTrue(all(s['phase'] == 'DRAW' for s in segments[1:-1]))
-                    self.assertEqual(len({s['stroke_id'] for s in segments[1:-1]}), 3)
+                    strokes = [s for s in g['strokes'] if s['character_index'] == cell['character_index']]
+                    runs = [[seg for seg in g['segments'] if seg['stroke_id'] == stroke['stroke_id']
+                             and seg['phase'] != 'TRANSFER'] for stroke in strokes]
+                    self.assertEqual(runs[0][0]['phase'], 'DESCEND')
+                    self.assertTrue(all(s['phase'] == 'DRAW' for s in runs[0][1:]))
+                    self.assertTrue(all(s['phase'] == 'DRAW' for s in runs[1]))
+                    self.assertTrue(all(s['phase'] == 'DRAW' for s in runs[2][:-1]))
+                    self.assertEqual(runs[2][-1]['phase'], 'LIFT')
+                    self.assertTrue(all(s['phase'] == 'DRAW' for s in runs[2][1:-1]))
+                    np.testing.assert_allclose(runs[1][-1]['end_tip_mm'], runs[2][0]['start_tip_mm'], atol=1e-9)
+                    self.assertLess(runs[1][-1]['end_tip_mm'][2], g['tip_plane_z_mm'])
+                    for run in runs[1:]:
+                        self.assertTrue(all(seg['phase'] not in ('LIFT', 'DESCEND', 'TRANSFER') for seg in run[:-1]))
+                    segments = [s for s in g['segments'] if s['character_index'] == cell['character_index']]
                     for before, after in zip(segments, segments[1:]):
                         np.testing.assert_allclose(before['end_tip_mm'], after['start_tip_mm'], atol=1e-9)
 
@@ -85,7 +114,7 @@ class LogoGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(pressure[50] - base[50], .08)
         for name in ('左口左竖', '左口横折', '左口底横', '下口左竖', '下口横折', '下口底横'):
             pressure = brush_pressure_profile(name, pts, base)
-            self.assertAlmostEqual(pressure[50], .22 if name.startswith('下口') else .28)
+            self.assertAlmostEqual(pressure[50], .22 * .30 if name.startswith('下口') else .28)
             self.assertLessEqual(pressure.max(), .30 + 1e-9)
             self.assertLessEqual(brush_pressure_profile(name, pts, np.ones(101)).max(), .60)
         # Use a full-sized fold so the return exits the four-pixel shallow plateau.
@@ -121,9 +150,9 @@ class LogoGeometryTests(unittest.TestCase):
             self.assertLess(medians[fold][-1, 1], medians[bottom][:, 1].min())
             self.assertLess(medians[bottom][0, 0], medians[fold][-1, 0])
             self.assertGreater(medians[bottom][-1, 0], medians[fold][-1, 0])
-            self.assertGreaterEqual(pressures[fold][-1], .24 if fold == 7 else .30)
-            self.assertGreaterEqual(pressures[bottom][0], .24 if bottom == 8 else .30)
-            self.assertGreaterEqual(pressures[bottom][-1], .24 if bottom == 8 else .30)
+            self.assertGreaterEqual(pressures[fold][-1], .24 * .30 if fold == 7 else .30)
+            self.assertGreaterEqual(pressures[bottom][0], .24 * .30 if bottom == 8 else .30)
+            self.assertGreaterEqual(pressures[bottom][-1], .24 * .30 if bottom == 8 else .30)
 
     def test_mouth_horizontal_extends_before_folding_back(self):
         medians, _, _ = get_logo_character_strokes('哈')
@@ -147,7 +176,8 @@ class LogoGeometryTests(unittest.TestCase):
             outgoing = np.arange(max(0, peak-2), peak+1)
             np.testing.assert_allclose(pressure[outgoing], pressure[peak], atol=.002)
             self.assertGreater(np.max(pressure[:max(1, peak-5)]), pressure[peak] + .08)
-            self.assertGreater(np.max(pressure[peak+1:peak+9]), pressure[peak] + .08)
+            self.assertGreater(np.max(pressure[peak+1:peak+9]),
+                               pressure[peak] + .08 * (.30 if index == 7 else 1.))
             self.assertGreater(pressure.min(), 0.)
             g = build_geometry(text='哈', brush_depth=5.)
             stroke = g['strokes'][index]
@@ -172,6 +202,23 @@ class LogoGeometryTests(unittest.TestCase):
         top, vertical = g['strokes'][:2]
         np.testing.assert_allclose(top['source_polyline_mm'][-1], vertical['source_polyline_mm'][0])
         self.assertAlmostEqual(top['source_polyline_mm'][-1][2], 419.5)
+
+    def test_gong_second_fold_is_lighter_only_near_join(self):
+        points = np.column_stack([np.linspace(0., 100., 101), np.zeros(101)])
+        for name, turn_index, away_index in (('工字中竖', -1, -22), ('工字下横', 0, 21)):
+            pressure = brush_pressure_profile(name, points, np.full(101, .5))
+            self.assertAlmostEqual(pressure[turn_index], .5 * .70)
+            self.assertAlmostEqual(pressure[away_index], .5)
+            window = pressure[-21:] if turn_index == -1 else pressure[:21][::-1]
+            self.assertTrue(np.all(np.diff(window) <= 1e-10))
+        g = build_geometry(text='工', brush_depth=5.)
+        middle, bottom = g['strokes'][1:]
+        np.testing.assert_allclose(middle['source_polyline_mm'][-1][:2], bottom['source_polyline_mm'][0][:2])
+        for before, after in zip(g['segments'], g['segments'][1:]):
+            np.testing.assert_allclose(before['end_tip_mm'], after['start_tip_mm'], atol=1e-9)
+        phases = [seg['phase'] for seg in g['segments']]
+        self.assertEqual(phases.count('DESCEND'), 1)
+        self.assertEqual(phases.count('LIFT'), 1)
 
     def test_gong_depth_is_independent_of_character_scale(self):
         g = build_geometry(brush_depth=5.)
@@ -358,6 +405,61 @@ class LocalDrawingTimingTests(unittest.TestCase):
         # Include TXT rounding and independent FK in the production-size case.
         with tempfile.TemporaryDirectory() as directory:
             export_trajectory(Path(directory), self.geometry, self.new, self.new_report)
+
+class SmoothTimingTests(unittest.TestCase):
+    """在实机默认字框与笔深下比较固定 jerk 配置，允许独立调整 CLI 默认值。"""
+
+    @classmethod
+    def setUpClass(cls):
+        args = create_parser().parse_args([])
+        cls.geometry = build_geometry(z=args.z, x_range=args.x, y_range=args.y, lift=args.lift,
+                                      tip_offset=args.tip_offset, brush_depth=args.brush_depth,
+                                      margin=args.margin, gap=args.gap,
+                                      tolerance=args.curve_tolerance, corner_angle=args.corner_angle)
+        cls.geometry_before = json.loads(json.dumps(cls.geometry))
+        cls.limits = MotionLimits(write_speed=args.write_speed, long_write_speed=args.long_write_speed,
+                                  travel_speed=args.travel_speed, vertical_speed=args.vertical_speed,
+                                  cart_accel=args.cart_accel, cart_jerk=1500.,
+                                  joint_speed_deg=np.array(args.joint_vmax_deg),
+                                  joint_accel_deg=np.array(args.joint_amax_deg),
+                                  joint_jerk_deg=np.array(args.joint_jmax_deg))
+        cls.new, cls.report = plan_trajectory(cls.geometry, cls.limits)
+        previous_limits = MotionLimits(write_speed=args.write_speed, long_write_speed=args.long_write_speed,
+                                      travel_speed=args.travel_speed, vertical_speed=args.vertical_speed,
+                                      cart_accel=args.cart_accel, cart_jerk=3000.,
+                                      joint_speed_deg=np.array(args.joint_vmax_deg),
+                                      joint_accel_deg=np.array(args.joint_amax_deg),
+                                      joint_jerk_deg=np.full(6, 1000.))
+        cls.old, cls.old_report = plan_trajectory(cls.geometry, previous_limits)
+
+    def test_acceleration_changes_are_reduced_and_export_passes(self):
+        self.assertLessEqual(self.report['max_tip_jerk_mm_s3'], 1500.)
+        self.assertLessEqual(max(self.report['max_joint_jerk_deg_s3']), 300.)
+        # Compare actual 1 ms acceleration changes, not just configured limits.
+        for field in ('acceleration', 'q_acceleration'):
+            old_step = np.linalg.norm(np.diff(self.old[field], axis=0), axis=1).max()
+            new_step = np.linalg.norm(np.diff(self.new[field], axis=0), axis=1).max()
+            self.assertLess(new_step, .80 * old_step)
+        self.assertLess(self.report['duration_s'], self.old_report['duration_s'] * 1.25)
+        with tempfile.TemporaryDirectory() as directory:
+            export_trajectory(Path(directory), self.geometry, self.new, self.report)
+
+    def test_path_pressure_and_stopped_corners_are_preserved(self):
+        self.assertEqual(self.geometry, self.geometry_before)
+        self.assertEqual(len(self.old['records']), len(self.new['records']))
+        for old, new in zip(self.old['records'], self.new['records']):
+            self.assertEqual((old['phase'], old['stroke_id'], old['length_mm']),
+                             (new['phase'], new['stroke_id'], new['length_mm']))
+            old_points = self.old['tip'][old['start_index']:old['end_index']+1]
+            new_points = self.new['tip'][new['start_index']:new['end_index']+1]
+            np.testing.assert_allclose(old_points[[0, -1]], new_points[[0, -1]], atol=1e-8)
+            # Including Z: retiming cannot change the amount of brush depression.
+            np.testing.assert_allclose(old_points.min(axis=0), new_points.min(axis=0), atol=.003)
+            np.testing.assert_allclose(old_points.max(axis=0), new_points.max(axis=0), atol=.003)
+            for field in ('velocity', 'acceleration', 'jerk'):
+                np.testing.assert_allclose(self.new[field][[new['start_index'], new['end_index']]],
+                                           0., atol=1e-7)
+
 
 if __name__ == '__main__':
     unittest.main()

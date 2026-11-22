@@ -67,7 +67,7 @@ python GenerateWritingTrajectory.py \
   --travel-speed 70 \
   --vertical-speed 35 \
   --cart-accel 150 \
-  --cart-jerk 3000
+  --cart-jerk 1500
 ```
 
 主要参数说明：
@@ -81,8 +81,11 @@ python GenerateWritingTrajectory.py \
 - `--travel-speed 70`：空中平移最大线速度上限（mm/s）；
 - `--vertical-speed 35`：提笔、落笔最大线速度上限（mm/s）；
 - `--cart-accel 150`：笛卡尔空间加速度上限（mm/s²）；
-- `--cart-jerk 3000`：笛卡尔空间加加速度上限（mm/s³）；
+- `--cart-jerk 1500`：笛卡尔空间加加速度上限（mm/s³）；
 - `--joint-vmax-deg`、`--joint-amax-deg`：六关节速度、加速度上限，默认沿用实验四配置（30 30 30 40 40 60 deg/s；60 60 60 80 80 120 deg/s²）。
+- `--joint-jmax-deg`：六关节加加速度上限，默认每轴 300 deg/s³。配合更宽的局部时间密度平滑，减小加速度陡变；时间规划不修改笔画路径、下压深度和顿笔接点，总时长以生成报告为准。
+
+轨迹保持 1 ms 采样，控制器也应按 1 ms 执行。加速度/jerk 限制约束正常执行轨迹，不能替代控制器的急停减速策略；急停触发后的震荡还需结合控制器停止方式核查。
 
 ## 输出文件清单（生成于 `output/`）
 

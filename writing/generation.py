@@ -112,9 +112,9 @@ def export_trajectory(directory, geometry, trajectory, report):
 def create_parser():
     """配置命令行参数解析器，包含几何参数、工作空间、毛笔物理下压模型和动力学限制。"""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--brush-depth', type=float, default=5.0,
+    parser.add_argument('--brush-depth', type=float, default=8.2,
                         help='毛笔下压最大进给量，mm；根据笔画粗细控制Z进给，0为平面书写')
-    parser.add_argument('--z', type=float, default=594., help='笔尖接触写字平面高度，mm')
+    parser.add_argument('--z', type=float, default=594.0, help='笔尖接触写字平面高度，mm')
     parser.add_argument('--x', type=float, nargs=2, default=[480., 620.], metavar=('MIN', 'MAX'), help='工作空间 X 范围')
     parser.add_argument('--y', type=float, nargs=2, default=[-130., 130.], metavar=('MIN', 'MAX'), help='工作空间 Y 范围')
     parser.add_argument('--lift', type=float, default=10., help='笔尖竖直提起高度，mm')
@@ -129,13 +129,13 @@ def create_parser():
     parser.add_argument('--travel-speed', type=float, default=70., help='空移速度上限，mm/s')
     parser.add_argument('--vertical-speed', type=float, default=35., help='提落笔速度上限，mm/s')
     parser.add_argument('--cart-accel', type=float, default=150., help='末端加速度上限，mm/s^2')
-    parser.add_argument('--cart-jerk', type=float, default=3000., help='末端加加速度上限，mm/s^3')
+    parser.add_argument('--cart-jerk', type=float, default=2900., help='末端加加速度上限，mm/s^3')
     # 关节速度/加速度上限沿用实验四配置 (experiment4_config.m)
     parser.add_argument('--joint-vmax-deg', type=float, nargs=6, default=[30., 30., 30., 40., 40., 60.],
                         help='六关节速度上限，deg/s')
     parser.add_argument('--joint-amax-deg', type=float, nargs=6, default=[60., 60., 60., 80., 80., 120.],
                         help='六关节加速度上限，deg/s^2')
-    parser.add_argument('--joint-jmax-deg', type=float, nargs=6, default=[1000.] * 6, help='六关节加加速度上限，deg/s^3')
+    parser.add_argument('--joint-jmax-deg', type=float, nargs=6, default=[300.] * 6, help='六关节加加速度上限，deg/s^3')
     parser.add_argument('--joint-limits', type=Path, help='6x2角度限位JSON，deg；默认采用项目配置')
     parser.add_argument('--seed-deg', type=float, nargs=6, help='起点选解参考角度，deg')
     parser.add_argument('--max-duration', type=float, default=1200., help='总时长上限，s')

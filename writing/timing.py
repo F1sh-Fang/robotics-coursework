@@ -167,7 +167,9 @@ class LocalTimeLaw:
         ])
         # 截断下界并进行高斯滤波平滑，避免时间密度突变引入额外的 jerk 冲击
         weight = np.maximum(weight, weight.max() * 0.1)
-        weight = gaussian_filter1d(maximum_filter1d(weight, size=81), sigma=40.)
+        # 2001 点网格上用约 8% 的峰值窗口、4% 的高斯宽度提前减速。
+        # 只平滑时间密度，避免窄负荷峰引起急促加减速；空间曲线和 Z 提按不变。
+        weight = gaussian_filter1d(maximum_filter1d(weight, size=161), sigma=80.)
         density = CubicSpline(grid, weight)
         integral = density.antiderivative()
         elapsed = integral(grid) - integral(0.)
@@ -451,9 +453,11 @@ def validate_trajectory(geometry, trajectory, limits):
         'max_joint_speed_deg_s': np.max(np.abs(np.rad2deg(qd[0])), axis=0).tolist(),
         'max_joint_accel_deg_s2': np.max(np.abs(np.rad2deg(qd[1])), axis=0).tolist(),
         'max_joint_jerk_deg_s3': np.max(np.abs(np.rad2deg(qd[2])), axis=0).tolist(),
+        'max_joint_accel_step_deg_s2': np.max(np.abs(np.diff(np.rad2deg(qd[1]), axis=0)), axis=0).tolist(),
         'max_tip_speed_mm_s': peak_norm(trajectory['velocity']),
         'max_tip_accel_mm_s2': peak_norm(trajectory['acceleration']),
         'max_tip_jerk_mm_s3': peak_norm(trajectory['jerk']),
+        'max_tip_accel_step_mm_s2': peak_norm(np.diff(trajectory['acceleration'], axis=0)),
         'limits': {'write_speed_mm_s': limits.write_speed, 'long_write_speed_mm_s': limits.long_write_speed,
                    'travel_speed_mm_s': limits.travel_speed,
                    'vertical_speed_mm_s': limits.vertical_speed, 'cart_accel_mm_s2': limits.cart_accel,

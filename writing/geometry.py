@@ -221,7 +221,7 @@ def build_geometry(text='哈工大', z=420., x_range=(450., 500.), y_range=(50.,
 
     动作阶段生成规则：
       1. 第一笔开始前，笔尖从空中下降 DESCEND 至接触面；
-      2. 笔画之间：若为同一笔画（如“工”字三笔连写），笔尖始终在纸面连续 DRAW；
+      2. 笔画之间：若为连续行笔（如“工”字三笔连写），笔尖始终在纸面连续 DRAW；
          若为不同笔画，执行 LIFT -> TRANSFER -> DESCEND 循环；
       3. 笔画粗细控制：Z = z - brush_depth * thickness，粗笔画下压更深，铺毫更饱满。
 
@@ -303,8 +303,7 @@ def build_geometry(text='哈工大', z=420., x_range=(450., 500.), y_range=(50.,
         # 工在原题字中略偏下，缩小后下移半个剩余高度，保持下沿关系。
         x_center = np.mean(cell['x_mm']) + (side * .10 if cell['character'] == '工' else 0.)
 
-        # “工”字采用经典连笔，三笔一气呵成不抬笔
-        continuous = cell['character'] == '工'
+        # “工”字三笔连写，第二折通过局部减浅实现相对提笔，不抬至空中。
         previous_contact = None
         for local_stroke, (points, thick) in enumerate(zip(raw_medians, raw_thickness)):
             stroke_meta = raw_metas[local_stroke] if local_stroke < len(raw_metas) else {}
@@ -331,7 +330,7 @@ def build_geometry(text='哈工大', z=420., x_range=(450., 500.), y_range=(50.,
             end_high = np.array([xyz[-1, 0], xyz[-1, 1], z + lift])
 
             draw_ids = []
-            if continuous and local_stroke > 0:
+            if cell['character'] == '工' and local_stroke > 0:
                 # “工”字连笔：笔尖保持在纸面接触过渡，不抬入空中
                 if np.linalg.norm(xyz[0] - previous_contact) > 1e-9:
                     draw_ids.append(len(segments))
@@ -351,8 +350,8 @@ def build_geometry(text='哈工大', z=420., x_range=(450., 500.), y_range=(50.,
                 add_segment('DRAW', curve, sid, cell['character_index'], error)
 
             previous_contact = xyz[-1]
-            # “工”字仅在最后一笔结束时才抬笔；其余字每笔结束均垂直提笔 LIFT
-            if not continuous or local_stroke == len(raw_medians) - 1:
+            # “工”字只在第三笔结束抬至安全高度，两个折笔保持浅接触。
+            if cell['character'] != '工' or local_stroke == len(raw_medians) - 1:
                 add_segment('LIFT', control_spline(np.array([xyz[-1], end_high])), sid, cell['character_index'])
                 previous_high = end_high
 
@@ -434,10 +433,8 @@ def validate_geometry(geometry):
         phases = [s['phase'] for s in segments if s['stroke_id'] == stroke['stroke_id']]
         if phases[0] == 'TRANSFER':
             phases = phases[1:]
-        siblings = [s for s in geometry['strokes'] if s['character_index'] == stroke['character_index']]
-        continuous = stroke['character'] == '工'
-        needs_descent = not continuous or stroke['stroke_id'] == siblings[0]['stroke_id']
-        needs_lift = not continuous or stroke['stroke_id'] == siblings[-1]['stroke_id']
+        needs_descent = stroke['character'] != '工' or stroke['stroke_in_character'] == 1
+        needs_lift = stroke['character'] != '工' or stroke['stroke_in_character'] == 3
         if needs_descent:
             if not phases or phases.pop(0) != 'DESCEND':
                 raise ValueError('Pen-down run must begin with descent')
